@@ -1,4 +1,4 @@
-const BASE = ''; // same-origin via Vite proxy in dev, or same host in production
+const BASE = 'https://retinex-7abj.onrender.com';
 
 async function handle(res) {
   if (!res.ok) {
