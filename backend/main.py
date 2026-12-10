@@ -25,7 +25,8 @@ app = FastAPI(title="DR Screening MVP")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://127.0.0.1:5173",
+    allow_origins=["http://127.0.0.1:5173",
+                   "http://localhost:5173",
                    "https://retinex-pwt5.vercel.app"],
     allow_methods=["*"],
     allow_headers=["*"],
@@ -45,7 +46,7 @@ def startup():
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "engine": "tensorflow" if ml_model.USE_TF else "mock"}
+    return {"status": "ok", "engine": "litert" if ml_model.USE_TFLITE else "mock"}
 
 
 @app.post("/api/screen")
@@ -93,7 +94,10 @@ async def screen(file: UploadFile = File(...)):
     images = {
         "original": f"/artifacts/{sid}/original.png",
         "enhanced": f"/artifacts/{sid}/enhanced.png",
-        "gradcam": f"/artifacts/{sid}/{os.path.basename(prediction['gradcam_path'])}",
+        "gradcam": (
+            f"/artifacts/{sid}/{os.path.basename(prediction['gradcam_path'])}"
+            if prediction.get("gradcam_path") else None
+        ),
         "lesions": f"/artifacts/{sid}/{os.path.basename(prediction['lesions_path'])}",
     }
 
