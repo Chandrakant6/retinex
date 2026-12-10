@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { screenImage, submitReview, reportUrl, assertUrl } from './api';
+import { screenImage, submitReview, reportUrl, assetUrl } from './api';
 import { LEVEL_COLORS } from './lib.jsx';
 import { useI18n } from './i18n/I18nContext.jsx';
 
