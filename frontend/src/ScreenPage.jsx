@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { screenImage, submitReview, reportUrl } from './api';
+import { screenImage, submitReview, reportUrl, assertUrl } from './api';
 import { LEVEL_COLORS } from './lib.jsx';
 import { useI18n } from './i18n/I18nContext.jsx';
 
@@ -51,12 +51,12 @@ function ImageViewer({ images }) {
         ))}
       </div>
       <div className="image-frame">
-        <img src={images.enhanced} alt="enhanced fundus" />
-        {overlayTabs.has(active) && (
-          <img src={images[active]} alt={active} style={{ opacity }} />
+       <img src={assetUrl(images.enhanced)} alt="enhanced fundus" />
+          {overlayTabs.has(active) && (
+      <img src={assetUrl(images[active])} alt={active} style={{ opacity }} />
         )}
-        {!overlayTabs.has(active) && active === 'original' && (
-          <img src={images.original} alt="original" />
+      {!overlayTabs.has(active) && active === 'original' && (
+        <img src={assetUrl(images.original)} alt="original" />
         )}
       </div>
       {overlayTabs.has(active) && (

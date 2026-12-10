@@ -50,3 +50,7 @@ export function runSimulation(params) {
 export function reportUrl(id) {
   return `${BASE}/api/report/${id}`;
 }
+
+export function assetUrl(path) {
+  return path?.startsWith('http') ? path : `${BASE}${path}`;
+}
