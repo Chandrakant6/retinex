@@ -64,6 +64,8 @@ def init_model():
     global USE_TFLITE, USE_GRADCAM, _interpreter, _probs_idx, _feat_idx, _head
     global _input_details, _output_details, _config
 
+    USE_GRADCAM, _probs_idx, _feat_idx, _head = False, None, None, None
+
     try:
         from ai_edge_litert.interpreter import Interpreter
 
@@ -88,16 +90,26 @@ def init_model():
             raise RuntimeError("model has no (1, 5) probability output")
 
         head_path = os.path.join(os.path.dirname(CHECKPOINT_PATH), "head_weights.npz")
-        if _feat_idx is not None and os.path.exists(head_path):
-            _head = gradcam.GradCamHead(head_path)
-            USE_GRADCAM = True
+        why_off = None
+        if _feat_idx is None:
+            why_off = "model.tflite has no feature-map output (old export; re-run scripts/export_tflite.py)"
+        elif not os.path.exists(head_path):
+            why_off = f"{head_path} not found"
+        else:
+            head = gradcam.GradCamHead(head_path)
+            shape = next(d["shape"] for d in _output_details if d["index"] == _feat_idx)
+            h, w, c = (int(v) for v in shape[1:])
+            if head.W1.shape[0] != (h // 2) * (w // 2) * c or head.W2.shape[1] != 5:
+                why_off = "head_weights.npz does not match model.tflite (files from different exports?)"
+            else:
+                _head, USE_GRADCAM = head, True
 
         if os.path.exists(CONFIG_PATH):
             with open(CONFIG_PATH) as f:
                 _config.update(json.load(f))
 
         USE_TFLITE = True
-        print(f"[ml_model] LiteRT model loaded: {CHECKPOINT_PATH} (Grad-CAM {'on' if USE_GRADCAM else 'off'})")
+        print(f"[ml_model] LiteRT model loaded: {CHECKPOINT_PATH} (Grad-CAM {'on' if USE_GRADCAM else 'off: ' + why_off})")
 
     except Exception as e:
         USE_TFLITE = False
