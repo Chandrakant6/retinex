@@ -84,22 +84,18 @@ def init_model():
 
 
 def _preprocess(original_path):
-    """Use the exact original model preprocessing."""
-    import model_def
+    img = cv2.imread(original_path)
+    if img is None:
+        raise ValueError(f"could not read image: {original_path}")
+    img = cv2.resize(img, (IMG_SIZE, IMG_SIZE))
+    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    return rgb, (rgb.astype(np.float32) / 255.0)[None, ...]
 
-    resized_rgb, x = model_def.preprocess_image_file(original_path)
-    return resized_rgb, x[None, ...]
 
-
-def predict(original_path: str, enhanced_path: str, out_dir: str) -> dict:
+def predict(original_path, enhanced_path, out_dir):
     if USE_TFLITE:
-        try:
-            return _predict_tflite(original_path, enhanced_path, out_dir)
-        except Exception as e:
-            print(f"[ml_model] LiteRT inference failed ({e}); using mock")
-
+        return _predict_tflite(original_path, enhanced_path, out_dir)
     return _predict_mock(original_path, enhanced_path, out_dir)
-
 
 def _predict_tflite(original_path, enhanced_path, out_dir):
     _, x = _preprocess(original_path)
