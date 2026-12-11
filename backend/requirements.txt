@@ -5,7 +5,7 @@ opencv-python-headless==4.10.0.84
 numpy==1.26.4
 scipy==1.14.1
 scikit-learn==1.5.2
-ai-edge-litert
+ai-edge-litert==2.4.1
 # Notes:
 # - tensorflow-cpu is enough for this MVP (small custom CNN, no GPU assumed
 #   at rural PHC sites). Swap for `tensorflow` if you have a CUDA GPU and
