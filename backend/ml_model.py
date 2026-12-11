@@ -3,8 +3,8 @@
 """
 DR grading inference using standalone LiteRT.
 
-Grad-CAM disabled for the LiteRT deployment.
-Existing API response structure is preserved.
+Grad-CAM is computed in numpy (see gradcam.py) when the model was exported with
+scripts/export_tflite.py; older single-output models still work, without it.
 """
 
 import hashlib
@@ -15,6 +15,7 @@ import random
 import cv2
 import numpy as np
 
+import gradcam
 import lesions
 
 BACKEND_DIR = os.path.dirname(__file__)
@@ -46,9 +47,13 @@ RECOMMENDATION_CODES = {
 }
 
 USE_TFLITE = False
+USE_GRADCAM = False
 _interpreter = None
 _input_details = None
 _output_details = None
+_probs_idx = None   # tensor index of the class-probability output
+_feat_idx = None    # tensor index of the last-conv feature maps (for Grad-CAM)
+_head = None        # numpy Dense head used to compute Grad-CAM
 
 _config = {"temperature": 1.0, "referable_threshold": 0.5}
 IMG_SIZE = 224
@@ -56,7 +61,7 @@ IMG_SIZE = 224
 
 def init_model():
     """Load LiteRT once at startup. Falls back to mock if unavailable."""
-    global USE_TFLITE, _interpreter
+    global USE_TFLITE, USE_GRADCAM, _interpreter, _probs_idx, _feat_idx, _head
     global _input_details, _output_details, _config
 
     try:
@@ -71,12 +76,28 @@ def init_model():
         _input_details = _interpreter.get_input_details()
         _output_details = _interpreter.get_output_details()
 
+        # Outputs are identified by shape: (1, 5) = probabilities,
+        # (1, H, W, C) = last-conv feature maps (only in models exported
+        # with scripts/export_tflite.py).
+        for d in _output_details:
+            if len(d["shape"]) == 2:
+                _probs_idx = d["index"]
+            elif len(d["shape"]) == 4:
+                _feat_idx = d["index"]
+        if _probs_idx is None:
+            raise RuntimeError("model has no (1, 5) probability output")
+
+        head_path = os.path.join(os.path.dirname(CHECKPOINT_PATH), "head_weights.npz")
+        if _feat_idx is not None and os.path.exists(head_path):
+            _head = gradcam.GradCamHead(head_path)
+            USE_GRADCAM = True
+
         if os.path.exists(CONFIG_PATH):
             with open(CONFIG_PATH) as f:
                 _config.update(json.load(f))
 
         USE_TFLITE = True
-        print(f"[ml_model] LiteRT model loaded: {CHECKPOINT_PATH}")
+        print(f"[ml_model] LiteRT model loaded: {CHECKPOINT_PATH} (Grad-CAM {'on' if USE_GRADCAM else 'off'})")
 
     except Exception as e:
         USE_TFLITE = False
@@ -97,24 +118,53 @@ def predict(original_path, enhanced_path, out_dir):
         return _predict_tflite(original_path, enhanced_path, out_dir)
     return _predict_mock(original_path, enhanced_path, out_dir)
 
+def _resize_heatmap(heatmap, size_hw):
+    h, w = size_hw
+    return cv2.resize(heatmap, (w, h))
+
+
+def _blend_heatmap(rgb_img, heatmap_resized):
+    colored = cv2.applyColorMap(np.uint8(255 * heatmap_resized), cv2.COLORMAP_JET)
+    colored = cv2.cvtColor(colored, cv2.COLOR_BGR2RGB)
+    return (0.55 * rgb_img + 0.45 * colored).astype(np.uint8)
+
+
+def _attention_overlap(evidence_raw, enhanced_path, heatmap):
+    """Share of detected microaneurysm/hemorrhage points that fall inside the
+    model's attention region (heatmap > 0.5), or None if no points."""
+    pts = evidence_raw["points"]["microaneurysms"] + evidence_raw["points"]["hemorrhages"]
+    if not pts:
+        return None
+    eh, ew = cv2.imread(enhanced_path).shape[:2]
+    h224 = _resize_heatmap(heatmap, (IMG_SIZE, IMG_SIZE))
+    inside = 0
+    for px, py in pts:
+        x = min(max(int(px * IMG_SIZE / ew), 0), IMG_SIZE - 1)
+        y = min(max(int(py * IMG_SIZE / eh), 0), IMG_SIZE - 1)
+        inside += h224[y, x] > 0.5
+    return round(100.0 * inside / len(pts), 1)
+
+
 def _predict_tflite(original_path, enhanced_path, out_dir):
     _, x = _preprocess(original_path)
 
     _interpreter.set_tensor(_input_details[0]["index"], x)
     _interpreter.invoke()
-
-    probs = _interpreter.get_tensor(_output_details[0]["index"])[0]
-
-    # Apply temperature calibration to probabilities.
-    # This is an approximation when the model outputs softmax probabilities.
+    probs = _interpreter.get_tensor(_probs_idx)[0]
     temperature = max(float(_config["temperature"]), 1e-6)
 
-    if temperature != 1.0:
-        logits = np.log(np.maximum(probs, 1e-7))
-        logits = logits / temperature
-        logits -= np.max(logits)
-        probs = np.exp(logits)
-        probs /= probs.sum()
+    feats = None
+    if USE_GRADCAM:
+        # Exact temperature scaling: recompute logits from the feature maps.
+        feats = _interpreter.get_tensor(_feat_idx)[0]
+        z = _head.logits(feats) / temperature
+        z -= z.max()
+        probs = np.exp(z) / np.exp(z).sum()
+    elif temperature != 1.0:
+        # Approximation: only softmax probabilities are available.
+        z = np.log(np.maximum(probs, 1e-7)) / temperature
+        z -= z.max()
+        probs = np.exp(z) / np.exp(z).sum()
 
     level = int(np.argmax(probs))
     referable_score = float(probs[2:].sum())
@@ -122,15 +172,26 @@ def _predict_tflite(original_path, enhanced_path, out_dir):
     lesions_path = os.path.join(out_dir, "lesions.png")
     evidence_raw = lesions.detect(enhanced_path, lesions_path)
 
-    floor = lesions.rule_based_level_floor(evidence_raw)
-    consistent = floor <= level
+    gradcam_path, overlap_pct = None, None
     notes = []
-
+    consistent = lesions.rule_based_level_floor(evidence_raw) <= level
     if not consistent:
         notes.append(
-            f"Lesion evidence suggests at least level {floor}, "
-            f"model graded level {level}."
+            f"Lesion evidence suggests at least level "
+            f"{lesions.rule_based_level_floor(evidence_raw)}, model graded level {level}."
         )
+
+    if feats is not None:
+        heatmap = _head.cam(feats, level)
+        full_rgb = cv2.cvtColor(cv2.imread(original_path), cv2.COLOR_BGR2RGB)
+        overlay = _blend_heatmap(full_rgb, _resize_heatmap(heatmap, full_rgb.shape[:2]))
+        gradcam_path = os.path.join(out_dir, "gradcam.png")
+        cv2.imwrite(gradcam_path, cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR))
+
+        overlap_pct = _attention_overlap(evidence_raw, enhanced_path, heatmap)
+        if overlap_pct is not None and overlap_pct < 30:
+            consistent = False
+            notes.append("Most detected lesions fall outside the model's attention region.")
 
     return {
         "icdr_level": level,
@@ -145,11 +206,11 @@ def _predict_tflite(original_path, enhanced_path, out_dir):
             "microaneurysm_count": evidence_raw["microaneurysm_count"],
             "hemorrhage_count": evidence_raw["hemorrhage_count"],
             "exudate_area_pct": evidence_raw["exudate_area_pct"],
-            "cam_lesion_overlap_pct": None,
+            "cam_lesion_overlap_pct": overlap_pct,
             "consistent": consistent,
             "notes": notes,
         },
-        "gradcam_path": None,
+        "gradcam_path": gradcam_path,
         "lesions_path": lesions_path,
         "engine": "litert",
     }
