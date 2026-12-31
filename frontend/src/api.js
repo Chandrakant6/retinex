@@ -1,4 +1,4 @@
-const BASE = 'https://retinex-7abj.onrender.com';
+const BASE = import.meta.env.VITE_API_BASE_URL || '';
 
 async function handle(res) {
   if (!res.ok) {
