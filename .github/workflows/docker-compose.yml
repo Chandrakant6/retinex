@@ -1,0 +1,52 @@
+
+
+name: Retinex Docker CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  docker-compose-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and start services
+        run: docker compose up -d --build
+
+      - name: Check backend health
+        run: |
+          for i in {1..30}; do
+            if curl -fsS http://localhost:8000/api/health; then
+              echo "Backend is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Backend failed to become healthy"
+          exit 1
+
+      - name: Check frontend
+        run: |
+          curl -fsS http://localhost:8080/ -o /dev/null
+          echo "Frontend is responding"
+
+      - name: Check frontend API proxy
+        run: |
+          curl -fsS http://localhost:8080/api/health
+          echo "Nginx proxy is working"
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop services
+        if: always()
+        run: docker compose down -v
